@@ -1,69 +1,131 @@
 # Krikbuzz Live
 
-A simulated India vs Australia T20 match centre. Watch the live score, ask about the current innings, predict the next over and chat with fans. The demo match ID is `demo`. All players and scores are simulated.
+[Live demo](https://krikbuzz-live-kph4.onrender.com/) · [Health check](https://krikbuzz-live-kph4.onrender.com/api/health) · [Architecture and data model](./ARCHITECTURE.md)
+
+Krikbuzz Live is a mobile-friendly match centre for a simulated India vs Australia T20. Follow each delivery, predict the next over, chat with other fans and ask questions about the current innings. The match ID is `demo`. Scores come from a simulator, not a live sports data provider.
+
+## Try the demo
+
+1. Open the live demo in two windows. The simulator produces a delivery every 2.5 seconds while the server is running.
+2. Ask **Who is the top scorer?** Then ask **Who will win tomorrow?** The second question should return a refusal.
+3. Choose **Sign in → Create account**. Pick a runs bucket for the next over and send a chat message. Check the other window for the message.
+4. When the predicted over finishes, check the leaderboard. A correct pick earns 10 points, an adjacent bucket earns 3 and the remaining bucket earns 0.
+5. Disconnect briefly and reconnect. The browser requests deliveries after its last sequence number and displays the latest 30.
+
+## Feature status
+
+| Feature | Implementation |
+| --- | --- |
+| Authentication | Fan signup and login, salted scrypt password hashes, seven-day bearer sessions and server-side admin checks |
+| Scoreboard | Runs, wickets, legal deliveries, overs, run rate and chase target. Wides and no-balls add one extra without advancing the legal count. |
+| Live feed | WebSocket delivery and ordered replay from SQLite. Sequence numbers continue across innings and rounds. |
+| Predictions | One pick per fan, round, innings and over. Only the next over is open. The server rejects duplicates and late picks. |
+| Fan chat | Live messages, a limit of five attempts per ten seconds per fan, local filtering and optional Groq moderation |
+| Commentary | Immediate local commentary for every delivery, with asynchronous AI-generated lines reused for matching outcomes |
+| Ask the Match | Answers selected from server-calculated facts for the current innings, with a local fallback |
+| Browser extras | Last score available offline after an online visit, voice questions in supported browsers and foreground wicket alerts |
+
+The simulator simplifies cricket rules. The current version runs on one server. Redis fan-out, AI innings summaries and background push notifications are not implemented.
 
 ## Run locally
 
-Use Node.js 24 and npm. Run these commands from the project root.
+Install **Node.js 24** with npm and Git. The backend uses Node's HTTP server, the `ws` package and built-in SQLite. The frontend uses HTML, CSS and JavaScript with no build step.
 
 ```sh
+git clone https://github.com/Gaurav-coder-tech/krikbuzz-live.git
+cd krikbuzz-live
 npm ci
 npm test
 npm start
 ```
 
-Open http://localhost:3000 and check http://localhost:3000/api/health. No separate frontend build or database installation is needed. SQLite creates its tables on startup.
+Open [localhost:3000](http://localhost:3000). The server creates its database on first startup. The [local health endpoint](http://localhost:3000/api/health) should return `{"status":"ok"}`.
 
-For AI, copy `.env.example` to `.env`, add a private Groq key and run `node --env-file=.env server.js` in place of npm start. Never commit .env. Hosted services should supply environment variables directly.
+### Environment variables
 
-| Variable | Purpose |
-|---|---|
-| GROQ_API_KEY | Server-only Groq key. Omit for local fallback mode. |
-| GROQ_MODEL | Defaults to openai/gpt-oss-20b. Use a compatible model supporting low reasoning effort. |
-| PORT | Defaults to 3000. Use the host-provided value in deployment. |
-| DB_PATH | Defaults to match.db. Set to a file on a mounted persistent volume for deployment. |
+The app runs without an API key using local fallbacks. To enable Groq locally, copy [`.env.example`](./.env.example) to `.env`, fill in your private key and run the following command in place of `npm start`.
 
-## Test logins and walkthrough
+```sh
+node --env-file=.env server.js
+```
 
-Guests can watch, read chat and ask questions without signing in. For a fresh local database choose Sign in → Create account. Example local fan credentials are Demo Fan, fan@example.test and DemoFan723! (create this account first). Use a unique email and password on public instances. No shared admin credentials are included.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GROQ_API_KEY` | Empty | Server-side key for Groq requests |
+| `GROQ_MODEL` | `openai/gpt-oss-20b` | Chat model supporting low reasoning effort |
+| `DB_PATH` | `match.db` | SQLite file location |
+| `PORT` | `3000` | HTTP and WebSocket port |
 
-For an admin test, register a second account you control locally. From the same directory run `node promote.js admin@example.test` using the actual registered address and the same DB_PATH. Only promote accounts you personally control. Sign in again. POST to /api/matches/demo/simulate using the bearer token to emit one extra delivery. Fans receive 403.
+Keep credentials out of Git. Commit only the blank example file. On a hosted deployment, enter secrets in the hosting dashboard.
 
-1. Open two browser windows. Watch both receive the same score every 2.5 seconds.
-2. Sign in and choose a bucket. Predictions lock on submission. After the predicted over ends, check the points and leaderboard.
-3. Send chat from one window. Try asking “Who is the top scorer?” and “What will the weather be tomorrow?”
-4. Disconnect briefly, reconnect and check the feed. The last 30 deliveries are displayed. Full history is available via the API.
+## Test logins and roles
 
-## API
+There are **no pre-created accounts**. Guests can watch the match, read chat and ask questions.
 
-POST bodies are JSON. For authenticated calls set Authorization to Bearer followed by a space and the login token. Match routes below use /api/matches/demo as their prefix.
+- **Fan** — On a fresh local instance, create an account with the name `Demo Fan`, email `fan@example.test` and example password `DemoFan723!`. Sign out and sign back in to test login. Use unique credentials on the public demo.
+- **Admin** — On a local instance, create a second account you control with the email `admin@example.test`. From the project directory, run `node promote.js admin@example.test` using the same database as the server. Sign in again. If using a custom path in `.env`, run `node --env-file=.env promote.js admin@example.test`.
 
-| Method | Path | Input or output |
-|---|---|---|
-| GET | /api/health | {"status":"ok"} |
-| POST | /api/auth/signup | email, password (minimum 6 characters), name → token, user |
-| POST | /api/auth/login | email, password → token, user |
-| GET | /api/matches | matches array under matches |
-| GET | /balls?since=0 | balls with seq greater than since |
-| POST | /predictions | innings, over (one-based), bucket (0-5, 6-10, 11+), optional round |
-| GET | /predictions | signed-in fan’s recent picks |
-| GET | /leaderboard | leaderboard with cumulative points |
-| GET / POST | /chat | recent messages or authenticated text |
-| POST | /ask | question → answer and snapshot seq |
-| POST | /simulate | admin only |
+Only a trusted database operator should run the promotion script. Signup always creates a fan. Calling the simulation endpoint with a fan token returns HTTP 403.
 
-WebSocket URL is /ws?matchId=demo&since=0. Ball messages have type ball and increasing seq. Other event types are chat, commentary and leaderboard. Advance the replay cursor only for ball messages.
+## API reference
 
-## Deployment
+Send JSON request bodies with `Content-Type: application/json`. Protected routes require `Authorization: Bearer <token>`. Signup and login return `token` and `user`.
 
-Create one Node Web Service. Use npm ci as the build command, npm start as the start command and /api/health as the health check. Configure GROQ_API_KEY privately. For continuous operation choose an always-on instance with a persistent disk mounted at /var/data and set DB_PATH to /var/data/match.db. A sleeping instance pauses the simulator. Ephemeral storage loses users and scores on replacement.
+| Method | Endpoint | Access | Request or result |
+| --- | --- | --- | --- |
+| GET | `/api/health` | Public | `{"status":"ok"}` |
+| POST | `/api/auth/signup` | Public | `email`, `password` (6–256 characters), `name` |
+| POST | `/api/auth/login` | Public | `email`, `password` |
+| GET | `/api/matches` | Public | `matches` with the latest ball and next prediction window |
+| GET | `/api/matches/:id/balls?since=0` | Public | `balls` with sequence numbers strictly greater than the cursor |
+| POST | `/api/matches/:id/predictions` | Fan or admin | `innings`, `over`, `bucket` and optional `round` |
+| GET | `/api/matches/:id/predictions` | Fan or admin | The user's ten most recent predictions |
+| GET | `/api/matches/:id/leaderboard` | Public | Cumulative scores across rounds |
+| GET | `/api/matches/:id/chat` | Public | Up to 60 recent messages |
+| POST | `/api/matches/:id/chat` | Fan or admin | `{"text":"Great shot!"}` |
+| POST | `/api/matches/:id/ask` | Public | `{"question":"Who is the top scorer?"}` returns `answer` and snapshot `seq` |
+| POST | `/api/matches/:id/simulate` | Admin | Emit one extra delivery |
 
-## Status and AI usage log
+Replace `:id` with `demo`. For predictions, copy the current `next` object from `GET /api/matches` and add one of `0-5`, `6-10` or `11+` as the bucket. Innings and overs start at 1. A locked or duplicate pick returns HTTP 409. Blocked chat returns HTTP 422 and exceeding the chat limit returns HTTP 429.
 
-- Implemented simulator, replay, auth, predictions, leaderboard, chat, commentary and questions. The simplified simulator covers wides and no-balls as one extra each and does not model every cricket rule.
-- Browser extras include cached last score after an online visit, voice questions where supported and foreground wicket alerts. No background push, Redis or innings-summary generator.
-- ChatGPT/Codex generated the implementation, tests and documentation from the assignment brief. Local tests cover scoring, auth, fan restrictions, predictions, chat, fallback answers and ordered WebSocket delivery to 50 clients. This does not measure internet latency.
-- Runtime AI uses Groq. Commentary sends batter, event and runs after the ball is broadcast. Chat sends message text for classification. Questions send the question and computed facts. No passwords or tokens are sent to the model. Do not post private information in chat.
-- The simulator can attempt 24 commentary requests per minute while running. Monitor quotas and spending. On missing credentials, timeouts or quota errors, templates, local question matching and a basic abuse filter remain. This filter can miss abuse and the model can misclassify text. Hosted AI requires separate verification.
+### WebSocket replay
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for storage and scale decisions.
+Connect to `/ws?matchId=demo&since=0` using `ws://` locally or `wss://` over HTTPS. Each delivery has `type: "ball"` and an increasing integer `seq`. The other event types are `commentary`, `chat` and `leaderboard`.
+
+If a fan disconnects after ball 42, the browser reconnects with `since=42`. The server queues stored balls 43 onward in order before a new tick can run. The browser ignores duplicates and reconnects if it detects a gap. Only ball messages advance the cursor.
+
+## AI usage log
+
+**Development.** ChatGPT/Codex generated the implementation, tests and documentation from the assignment brief. It also helped diagnose Groq HTTP 429 responses and added commentary caching and retry handling.
+
+**Runtime.** The server uses Groq for three tasks.
+
+- **Commentary.** The server broadcasts the ball first. For uncached outcomes, it sends the event and runs to Groq and inserts the batter's name locally. It attempts at most one new commentary request every 12 seconds per process, or up to five per minute. Cached lines can still appear on every matching ball. Chat and question requests are separate.
+- **Questions.** The server calculates facts from the stored score snapshot. Groq selects a key from the answer map. The server returns the corresponding text or refuses an unknown key. The model cannot insert its own numbers into the answer, though it can choose the wrong fact.
+- **Moderation.** Local rules screen messages first. Groq classifies remaining messages when available. Avoid sharing sensitive information in chat or questions because their text may be sent to Groq.
+
+On a Groq HTTP 429, all three model features pause requests for the indicated retry interval, with a minimum of 30 seconds and a default of 60 seconds if the header is missing. During a cooldown or outage, the app uses local commentary, question matching and abuse filtering. These fallbacks have limited coverage. A configured key alone does not prove that Groq is responding successfully.
+
+## Tests
+
+Run `npm test` with port 3791 available. The suite starts an isolated server with an in-memory database and Groq disabled. It checks scoring, extras, innings transitions, signup, login, role restrictions, duplicate predictions, chat limits, fallback questions and ordered replay.
+
+The WebSocket test connects 50 local clients. Each must receive two replayed deliveries followed by two live deliveries in sequence. The test checks the final delivery's latency against one second. This is a local test, not a public deployment benchmark.
+
+## Deploy on Render
+
+Create a single Node Web Service connected to this repository.
+
+| Setting | Value |
+| --- | --- |
+| Branch | `main` |
+| Build command | `npm ci` |
+| Start command | `npm start` |
+| Health check | `/api/health` |
+| Secret | `GROQ_API_KEY` |
+
+For continuous operation, use an always-on instance with a persistent disk mounted at `/var/data` and set `DB_PATH=/var/data/match.db`. Only use this path if the disk is mounted. A sleeping service pauses the simulator. Ephemeral storage can lose accounts, sessions, balls, predictions and chat after a restart or redeployment.
+
+## Scaling beyond one server
+
+At 100,000 fans, one process would have to manage every connection and send every ball while handling synchronous SQLite replay. The next step would be a single producer per match, durable shared storage, a shared event stream and multiple WebSocket gateways. See [ARCHITECTURE.md](./ARCHITECTURE.md) for the diagram, data model and trade-offs.
